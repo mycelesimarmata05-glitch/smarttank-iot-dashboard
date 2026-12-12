@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartTank IoT Dashboard — Kelompok 5 ITERA</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    @keyframes wave {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
+    }
+    .water-wave {
+      animation: wave 4s linear infinite;
+    }
+    .water-transition {
+      transition: height 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans selection:bg-cyan-500 selection:text-slate-950">
+
+  <!-- Navbar -->
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="p-2 bg-cyan-500/10 border border-cyan-500/30 rounded-xl text-cyan-400">
+          <i data-lucide="droplets" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <h1 class="font-bold text-lg tracking-tight text-white">SmartTank <span class="text-cyan-400">IoT</span></h1>
+          <p class="text-xs text-slate-400">Monitoring & Kendali Otomatis — Kelompok 5 RMEE ITERA</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <!-- Status Koneksi MQTT -->
+        <div id="mqtt-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/30">
+          <span id="mqtt-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="mqtt-text">Menghubungkan Broker...</span>
+        </div>
+
+        <!-- Tombol Demo -->
+        <button id="btn-demo" onclick="toggleDemo()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition flex items-center gap-1.5">
+          <i data-lucide="play" class="w-3.5 h-3.5 text-cyan-400"></i>
+          <span id="demo-text">Mode Demo</span>
+        </button>
+
+        <!-- Tombol Panduan Wokwi -->
+        <button onclick="openModal()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-600 hover:bg-cyan-500 text-white transition flex items-center gap-1.5">
+          <i data-lucide="code-2" class="w-3.5 h-3.5"></i>
+          <span>Kode Wokwi</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+
+    <!-- Banner Peringatan Fail-Safe / Sensor Error -->
+    <div id="alert-banner" class="hidden bg-red-500/15 border border-red-500/40 rounded-xl p-4 flex items-center gap-3 text-red-200">
+      <i data-lucide="alert-triangle" class="w-6 h-6 text-red-400 shrink-0"></i>
+      <div>
+        <h3 class="font-semibold text-sm text-red-300">Peringatan Fail-Safe: Gangguan Pembacaan Sensor!</h3>
+        <p class="text-xs text-red-200/80">Sensor HC-SR04 mengirimkan data tidak valid. Sistem otomatis mematikan pompa (OFF) demi keamanan.</p>
+      </div>
+    </div>
+
+    <!-- Grid Utama -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Kolom Kiri: Visualisasi Tangki Air (5 Kolom) -->
+      <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col items-center justify-between">
+        <div class="w-full flex items-center justify-between mb-4">
+          <span class="text-sm font-semibold text-slate-300">Visualisasi Tangki Air</span>
+          <span id="tank-status-pill" class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">Normal</span>
+        </div>
+
+        <!-- Tabung Tangki -->
+        <div class="relative w-52 h-72 rounded-b-3xl rounded-t-xl border-4 border-slate-700 bg-slate-950 overflow-hidden shadow-inner my-2">
+          <!-- Garis Batas Maksimum (90%) -->
+          <div id="line-max" style="bottom: 90%;" class="absolute left-0 right-0 border-t-2 border-dashed border-emerald-400/70 z-20 flex justify-end pr-2">
+            <span class="text-[10px] bg-slate-950/80 px-1 text-emerald-400 -mt-2.5">MAX <span id="label-max">90</span>%</span>
+          </div>
+
+          <!-- Garis Batas Minimum (30%) -->
+          <div id="line-min" style="bottom: 30%;" class="absolute left-0 right-0 border-t-2 border-dashed border-amber-400/70 z-20 flex justify-end pr-2">
+            <span class="text-[10px] bg-slate-950/80 px-1 text-amber-400 -mt-2.5">MIN <span id="label-min">30</span>%</span>
+          </div>
+
+          <!-- Air di dalam tangki -->
+          <div id="water-fill" style="height: 65%;" class="water-transition absolute bottom-0 left-0 right-0 bg-gradient-to-t from-cyan-600 to-cyan-400/80 z-10">
+            <div class="w-[200%] h-3 -mt-2 opacity-60 bg-cyan-200 rounded-full water-wave"></div>
+          </div>
+
+          <!-- Angka Persentase di Tengah -->
+          <div class="absolute inset-0 z-20 flex flex-col items-center justify-center pointer-events-none drop-shadow">
+            <span id="val-percent" class="text-4xl font-extrabold text-white">65%</span>
+            <span id="val-height" class="text-xs text-slate-200 mt-1">Tinggi: 13.0 / 20 cm</span>
+          </div>
+        </div>
+
+        <div class="w-full grid grid-cols-2 gap-3 mt-4 text-center">
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+            <p class="text-[11px] text-slate-400">Jarak Sensor (d)</p>
+            <p id="val-distance" class="text-sm font-bold text-cyan-400 mt-0.5">7.0 cm</p>
+          </div>
+          <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+            <p class="text-[11px] text-slate-400">Tinggi Tangki (H)</p>
+            <p id="val-total-h" class="text-sm font-bold text-slate-200 mt-0.5">20.0 cm</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Kolom Kanan: Kartu Metrik & Kontrol (7 Kolom) -->
+      <div class="lg:col-span-7 space-y-6">
+
+        <!-- 3 Kartu Status -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <!-- Status Pompa -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="flex items-center justify-between text-slate-400 mb-2">
+              <span class="text-xs font-medium">Status Pompa</span>
+              <i data-lucide="power" class="w-4 h-4 text-cyan-400"></i>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="pump-dot" class="w-3 h-3 rounded-full bg-slate-600"></span>
+              <span id="val-pump" class="text-xl font-bold text-slate-200">OFF</span>
+            </div>
+            <p id="pump-desc" class="text-[11px] text-slate-400 mt-1">Siaga (Histeresis Aktif)</p>
+          </div>
+
+          <!-- Mode Kendali -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="flex items-center justify-between text-slate-400 mb-2">
+              <span class="text-xs font-medium">Mode Operasi</span>
+              <i data-lucide="cpu" class="w-4 h-4 text-emerald-400"></i>
+            </div>
+            <span id="val-mode" class="text-xl font-bold text-emerald-400">OTOMATIS</span>
+            <p class="text-[11px] text-slate-400 mt-1">Kendali Lokal ESP32</p>
+          </div>
+
+          <!-- Status Sensor -->
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+            <div class="flex items-center justify-between text-slate-400 mb-2">
+              <span class="text-xs font-medium">Kesehatan Sensor</span>
+              <i data-lucide="activity" class="w-4 h-4 text-cyan-400"></i>
+            </div>
+            <span id="val-sensor" class="text-xl font-bold text-cyan-400">VALID</span>
+            <p id="last-update" class="text-[11px] text-slate-400 mt-1">Menunggu data...</p>
+          </div>
+        </div>
+
+        <!-- Panel Kontrol Jarak Jauh -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <h2 class="text-sm font-semibold text-white">Panel Kendali & Kalibrasi Histeresis</h2>
+              <p class="text-xs text-slate-400">Perintah dikirim ke topik MQTT kontrol ESP32</p>
+            </div>
+            <div class="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button id="btn-mode-auto" onclick="setMode('AUTO')" class="px-3 py-1 rounded-lg text-xs font-semibold bg-cyan-600 text-white transition">Otomatis</button>
+              <button id="btn-mode-manual" onclick="setMode('MANUAL')" class="px-3 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition">Manual</button>
+            </div>
+          </div>
+
+          <!-- Kontrol Pompa Manual -->
+          <div id="manual-box" class="opacity-50 pointer-events-none transition flex items-center justify-between bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+            <div>
+              <p class="text-xs font-semibold text-slate-200">Sakelar Pompa Manual</p>
+              <p class="text-[11px] text-slate-400">Aktifkan mode Manual untuk menyalakan/mematikan paksa</p>
+            </div>
+            <div class="flex gap-2">
+              <button onclick="sendPumpCommand(true)" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition">POMPA ON</button>
+              <button onclick="sendPumpCommand(false)" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition">POMPA OFF</button>
+            </div>
+          </div>
+
+          <!-- Slider Batas Minimum & Maksimum -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+              <div class="flex justify-between text-xs mb-1.5">
+                <span class="text-amber-400 font-medium">Batas Minimum (Pompa ON)</span>
+                <span id="slider-min-val" class="font-bold text-white">30%</span>
+              </div>
+              <input id="input-min" type="range" min="10" max="50" value="30" oninput="updateSliderLabels()" class="w-full accent-amber-400 cursor-pointer" />
+            </div>
+
+            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+              <div class="flex justify-between text-xs mb-1.5">
+                <span class="text-emerald-400 font-medium">Batas Maksimum (Pompa OFF)</span>
+                <span id="slider-max-val" class="font-bold text-white">90%</span>
+              </div>
+              <input id="input-max" type="range" min="60" max="95" value="90" oninput="updateSliderLabels()" class="w-full accent-emerald-400 cursor-pointer" />
+            </div>
+          </div>
+
+          <div class="flex justify-end">
+            <button onclick="publishConfig()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white transition flex items-center gap-1.5">
+              <i data-lucide="send" class="w-3.5 h-3.5"></i>
+              <span>Kirim Pengaturan ke ESP32</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Log Aktivitas -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-300">Log Komunikasi MQTT</span>
+            <button onclick="clearLog()" class="text-[11px] text-slate-400 hover:text-cyan-400">Bersihkan</button>
+          </div>
+          <div id="log-box" class="h-28 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-400 space-y-1">
+            <div>[Sistem] Menginisialisasi dashboard SmartTank...</div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <!-- Modal Kode Wokwi -->
+  <div id="wokwi-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base text-white">Integrasi Kode ESP32 Wokwi (`sketch.ino`)</h3>
+          <p class="text-xs text-slate-400">Broker: <code class="text-cyan-400">broker.hivemq.com</code> | Topik Status: <code class="text-cyan-400">itera/rmee/kel5/smarttank/status</code></p>
+        </div>
+        <button onclick="closeModal()" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4 text-xs">
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-slate-300 space-y-1">
+          <p class="font-semibold text-cyan-400">1. Tambahkan di tab <code>libraries.txt</code> Wokwi:</p>
+          <pre class="text-emerald-400">PubSubClient
+ArduinoJson</pre>
+        </div>
+
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-slate-300">
+          <div class="flex justify-between items-center mb-2">
+            <p class="font-semibold text-cyan-400">2. Salin kode ini ke tab <code>sketch.ino</code> Wokwi:</p>
+            <button onclick="copySketch()" id="btn-copy" class="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-medium">Salin Kode</button>
+          </div>
+          <pre id="arduino-code" class="overflow-x-auto text-[11px] leading-relaxed text-slate-200 font-mono">#include &lt;WiFi.h&gt;
+#include &lt;PubSubClient.h&gt;
+#include &lt;ArduinoJson.h&gt;
+
+// Pin Hardware (Sesuaikan dengan diagram.json Wokwi Anda)
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+#define RELAY_PIN 26
+
+const char* ssid = "Wokwi-GUEST";
+const char* password = "";
+const char* mqtt_server = "broker.hivemq.com";
+
+const char* TOPIC_STATUS  = "itera/rmee/kel5/smarttank/status";
+const char* TOPIC_CONTROL = "itera/rmee/kel5/smarttank/control";
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+// Parameter Tangki & Histeresis
+float tankHeight = 20.0; // Tinggi tangki mini (cm)
+int minThreshold = 30;   // Pompa ON <= 30%
+int maxThreshold = 90;   // Pompa OFF >= 90%
+bool isManual = false;
+bool pumpState = false;
+unsigned long lastPublish = 0;
+
+void callback(char* topic, byte* payload, unsigned int length) {
+  StaticJsonDocument&lt;256&gt; doc;
+  if (deserializeJson(doc, payload, length)) return;
+
+  if (doc.containsKey("mode")) {
+    isManual = (String((const char*)doc["mode"]) == "MANUAL");
+  }
+  if (doc.containsKey("pump") && isManual) {
+    pumpState = doc["pump"];
+  }
+  if (doc.containsKey("min")) minThreshold = doc["min"];
+  if (doc.containsKey("max")) maxThreshold = doc["max"];
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    String clientId = "ESP32-SmartTank-" + String(random(0xffff), HEX);
+    if (client.connect(clientId.c_str())) {
+      client.subscribe(TOPIC_CONTROL);
+    } else {
+      delay(2000);
+    }
+  }
+}
+
+float readDistanceCM() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  long duration = pulseIn(ECHO_PIN, HIGH, 30000);
+  if (duration == 0) return -1;
+  return duration * 0.034 / 2.0;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, LOW);
+
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) delay(300);
+
+  client.setServer(mqtt_server, 1883);
+  client.setCallback(callback);
+}
+
+void loop() {
+  if (!client.connected()) reconnect();
+  client.loop();
+
+  float d = readDistanceCM();
+  bool sensorValid = (d &gt; 0 && d &lt;= tankHeight + 5.0);
+  float waterHeight = sensorValid ? constrain(tankHeight - d, 0, tankHeight) : 0;
+  int percent = sensorValid ? round((waterHeight / tankHeight) * 100.0) : 0;
+
+  // Logika Fail-Safe & Histeresis Lokal
+  if (!sensorValid) {
+    pumpState = false; // Fail-safe: matikan pompa jika sensor error
+  } else if (!isManual) {
+    if (percent &lt;= minThreshold) pumpState = true;
+    else if (percent &gt;= maxThreshold) pumpState = false;
+  }
+
+  digitalWrite(RELAY_PIN, pumpState ? HIGH : LOW);
+
+  if (millis() - lastPublish &gt; 1500) {
+    lastPublish = millis();
+    StaticJsonDocument&lt;256&gt; out;
+    out["distance"] = round(d * 10) / 10.0;
+    out["height"] = round(waterHeight * 10) / 10.0;
+    out["total_h"] = tankHeight;
+    out["percent"] = percent;
+    out["pump"] = pumpState;
+    out["mode"] = isManual ? "MANUAL" : "AUTO";
+    out["valid"] = sensorValid;
+    out["min"] = minThreshold;
+    out["max"] = maxThreshold;
+
+    char buffer[256];
+    serializeJson(out, buffer);
+    client.publish(TOPIC_STATUS, buffer);
+  }
+}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    lucide.createIcons();
+
+    const TOPIC_STATUS = 'itera/rmee/kel5/smarttank/status';
+    const TOPIC_CONTROL = 'itera/rmee/kel5/smarttank/control';
+    let currentMode = 'AUTO';
+    let demoInterval = null;
+    let demoPercent = 45;
+    let demoPump = true;
+
+    // Koneksi MQTT over Secure WebSocket (HiveMQ Public Broker)
+    const client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt', {
+      clientId: 'WebDash-SmartTank-' + Math.random().toString(16).substr(2, 6),
+      clean: true,
+      reconnectPeriod: 3000
+    });
+
+    client.on('connect', () => {
+      setMqttStatus(true);
+      addLog('Terhubung ke broker.hivemq.com (WSS)');
+      client.subscribe(TOPIC_STATUS, (err) => {
+        if (!err) addLog('Subscribe topik: ' + TOPIC_STATUS);
+      });
+    });
+
+    client.on('offline', () => setMqttStatus(false));
+    client.on('error', () => setMqttStatus(false));
+
+    client.on('message', (topic, message) => {
+      if (demoInterval) return; // Abaikan data MQTT saat mode demo aktif
+      try {
+        const data = JSON.parse(message.toString());
+        updateDashboard(data);
+      } catch (e) {
+        addLog('Format JSON tidak valid diterima');
+      }
+    });
+
+    function setMqttStatus(connected) {
+      const badge = document.getElementById('mqtt-badge');
+      const dot = document.getElementById('mqtt-dot');
+      const text = document.getElementById('mqtt-text');
+      if (connected) {
+        badge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        text.innerText = 'Terhubung HiveMQ';
+      } else {
+        badge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-rose-500/10 text-rose-400 border border-rose-500/30';
+        dot.className = 'w-2 h-2 rounded-full bg-rose-400 animate-ping';
+        text.innerText = 'Terputus';
+      }
+    }
+
+    function updateDashboard(data) {
+      const pct = Math.max(0, Math.min(100, data.percent ?? 0));
+      const valid = data.valid !== false;
+      const pumpOn = Boolean(data.pump);
+
+      document.getElementById('water-fill').style.height = pct + '%';
+      document.getElementById('val-percent').innerText = pct + '%';
+      document.getElementById('val-height').innerText = `Tinggi: ${data.height ?? 0} / ${data.total_h ?? 20} cm`;
+      document.getElementById('val-distance').innerText = valid ? `${data.distance ?? 0} cm` : 'ERROR';
+      document.getElementById('val-total-h').innerText = `${data.total_h ?? 20} cm`;
+
+      // Status Pompa
+      const valPump = document.getElementById('val-pump');
+      const pumpDot = document.getElementById('pump-dot');
+      const pumpDesc = document.getElementById('pump-desc');
+      if (pumpOn) {
+        valPump.innerText = 'ON (MENGISI)';
+        valPump.className = 'text-xl font-bold text-cyan-400';
+        pumpDot.className = 'w-3 h-3 rounded-full bg-cyan-400 animate-ping';
+        pumpDesc.innerText = 'Pompa aktif mengalirkan air';
+      } else {
+        valPump.innerText = 'OFF';
+        valPump.className = 'text-xl font-bold text-slate-300';
+        pumpDot.className = 'w-3 h-3 rounded-full bg-slate-600';
+        pumpDesc.innerText = valid ? 'Pompa berhenti' : 'Dimatikan oleh Fail-Safe';
+      }
+
+      // Status Sensor & Fail-Safe Banner
+      const banner = document.getElementById('alert-banner');
+      const valSensor = document.getElementById('val-sensor');
+      const pill = document.getElementById('tank-status-pill');
+      if (!valid) {
+        banner.classList.remove('hidden');
+        valSensor.innerText = 'GANGGUAN';
+        valSensor.className = 'text-xl font-bold text-rose-400';
+        pill.innerText = 'Fail-Safe Aktif';
+        pill.className = 'px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30';
+      } else {
+        banner.classList.add('hidden');
+        valSensor.innerText = 'VALID';
+        valSensor.className = 'text-xl font-bold text-cyan-400';
+        if (pct <= (data.min ?? 30)) {
+          pill.innerText = 'Air Rendah';
+          pill.className = 'px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30';
+        } else if (pct >= (data.max ?? 90)) {
+          pill.innerText = 'Tangki Penuh';
+          pill.className = 'px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        } else {
+          pill.innerText = 'Normal';
+          pill.className = 'px-2.5 py-0.5 rounded-full text-xs font-medium bg-cyan-500/15 text-cyan-400 border border-cyan-500/30';
+        }
+      }
+
+      document.getElementById('last-update').innerText = 'Update: ' + new Date().toLocaleTimeString('id-ID');
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      const btnAuto = document.getElementById('btn-mode-auto');
+      const btnManual = document.getElementById('btn-mode-manual');
+      const manualBox = document.getElementById('manual-box');
+      const valMode = document.getElementById('val-mode');
+
+      if (mode === 'AUTO') {
+        btnAuto.className = 'px-3 py-1 rounded-lg text-xs font-semibold bg-cyan-600 text-white transition';
+        btnManual.className = 'px-3 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition';
+        manualBox.classList.add('opacity-50', 'pointer-events-none');
+        valMode.innerText = 'OTOMATIS';
+        valMode.className = 'text-xl font-bold text-emerald-400';
+      } else {
+        btnManual.className = 'px-3 py-1 rounded-lg text-xs font-semibold bg-amber-600 text-white transition';
+        btnAuto.className = 'px-3 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition';
+        manualBox.classList.remove('opacity-50', 'pointer-events-none');
+        valMode.innerText = 'MANUAL';
+        valMode.className = 'text-xl font-bold text-amber-400';
+      }
+      publishConfig();
+    }
+
+    function sendPumpCommand(turnOn) {
+      if (demoInterval) demoPump = turnOn;
+      const payload = JSON.stringify({ mode: 'MANUAL', pump: turnOn });
+      client.publish(TOPIC_CONTROL, payload);
+      addLog('Kirim perintah pompa: ' + (turnOn ? 'ON' : 'OFF'));
+    }
+
+    function updateSliderLabels() {
+      const minV = document.getElementById('input-min').value;
+      const maxV = document.getElementById('input-max').value;
+      document.getElementById('slider-min-val').innerText = minV + '%';
+      document.getElementById('slider-max-val').innerText = maxV + '%';
+      document.getElementById('label-min').innerText = minV;
+      document.getElementById('label-max').innerText = maxV;
+      document.getElementById('line-min').style.bottom = minV + '%';
+      document.getElementById('line-max').style.bottom = maxV + '%';
+    }
+
+    function publishConfig() {
+      const minV = parseInt(document.getElementById('input-min').value);
+      const maxV = parseInt(document.getElementById('input-max').value);
+      const payload = JSON.stringify({ mode: currentMode, min: minV, max: maxV });
+      client.publish(TOPIC_CONTROL, payload);
+      addLog(`Kirim konfigurasi: Mode=${currentMode}, Min=${minV}%, Max=${maxV}%`);
+    }
+
+    function toggleDemo() {
+      const btnText = document.getElementById('demo-text');
+      if (demoInterval) {
+        clearInterval(demoInterval);
+        demoInterval = null;
+        btnText.innerText = 'Mode Demo';
+        addLog('Mode Demo dihentikan. Menunggu data Wokwi...');
+      } else {
+        btnText.innerText = 'Stop Demo';
+        addLog('Mode Demo diaktifkan (simulasi lokal browser)');
+        demoInterval = setInterval(() => {
+          const minV = parseInt(document.getElementById('input-min').value);
+          const maxV = parseInt(document.getElementById('input-max').value);
+          if (currentMode === 'AUTO') {
+            if (demoPercent <= minV) demoPump = true;
+            if (demoPercent >= maxV) demoPump = false;
+          }
+          demoPercent += demoPump ? 4 : -3;
+          demoPercent = Math.max(10, Math.min(95, demoPercent));
+          const h = ((demoPercent / 100) * 20).toFixed(1);
+          const d = (20 - h).toFixed(1);
+          updateDashboard({
+            percent: demoPercent,
+            height: h,
+            total_h: 20.0,
+            distance: d,
+            pump: demoPump,
+            valid: true,
+            min: minV,
+            max: maxV
+          });
+        }, 1000);
+      }
+    }
+
+    function addLog(msg) {
+      const box = document.getElementById('log-box');
+      const time = new Date().toLocaleTimeString('id-ID');
+      const line = document.createElement('div');
+      line.innerText = `[${time}] ${msg}`;
+      box.appendChild(line);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearLog() {
+      document.getElementById('log-box').innerHTML = '';
+    }
+
+    function openModal() {
+      document.getElementById('wokwi-modal').classList.remove('hidden');
+    }
+
+    function closeModal() {
+      document.getElementById('wokwi-modal').classList.add('hidden');
+    }
+
+    function copySketch() {
+      const code = document.getElementById('arduino-code').innerText;
+      navigator.clipboard.writeText(code);
+      const btn = document.getElementById('btn-copy');
+      btn.innerText = 'Tersalin!';
+      setTimeout(() => btn.innerText = 'Salin Kode', 2000);
+    }
+  </script>
+</body>
+</html>
